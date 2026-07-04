@@ -1,0 +1,484 @@
+---
+title:  |
+  | \vspace{5cm} \huge  Mobile price classification
+subtitle: | 
+  | \Large Statistical learning with deep artificial neural networks
+author:
+- Inés Combalia
+date: "April 2024"
+output:
+  html_document:
+    code_folding: show
+    highlight: haddock
+    keep_md: yes
+    number_sections: yes
+    theme: readable
+    toc: yes
+    toc_float:
+      collapsed: no
+      smooth_scroll: yes
+      toc_depth: 3
+  pdf_document: 
+    fig_caption: yes
+    number_sections: true
+    fig_width: 6
+    fig_height: 4.5
+header-includes:
+- \pagenumbering{gobble}
+- \usepackage{subfig, float}
+- \usepackage[labelsep=period]{caption}
+- \usepackage[labelfont=bf]{caption}
+- \renewcommand{\and}{\\}
+---
+
+\newpage
+
+\tableofcontents
+
+\pagebreak
+
+\pagenumbering{arabic}
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=T, warning=F, message=F, fig.pos = "H")
+if(!require("skimr")) install.packages("skimr")
+library(ggplot2)
+library(kableExtra)
+library(mgcv)
+library(gridExtra)
+library(FactoMineR)
+library(keras)
+library(stringr)
+library(compareGroups)
+library(readr)
+library(caret)
+library(tfruns)
+library(tidyverse)
+```
+
+# Introduction
+
+In this task, we aim to predict mobile price ranges using Deep Neural Networks (DNN). The dataset provided contains various features that describe mobile phone specifications, ranging from battery power and camera quality to connectivity options such as Bluetooth and Wi-Fi. The response variable, 'price_range', categorizes mobile phones into four distinct classes: 0 for low cost, 1 for medium cost, 2 for high cost, and 3 for very high cost.
+
+\pagebreak
+
+# Descriptive analysis
+
+The dataset provided contains values corresponding to mobile phone specifications. Below are the variables included in our analysis:
+
+```{r, echo=FALSE}
+df <- data.frame(
+  Variable = c("battery_power", "blue", "clock_speed", "dual_sim", "fc", "four_g", "int_memory", "m_dep", "mobile_wt", "n_cores", "pc", "px_height", "px_width", "ram", "sc_h", "sc_w", "talk_time", "three_g", "touch_screen", "wifi","price_range"),
+  Description = c(
+    "Total energy a battery can store in one time measured in mAh",
+    "Has Bluetooth or not",
+    "Speed at which the microprocessor executes instructions",
+    "Has dual SIM support or not",
+    "Front Camera megapixels",
+    "Has 4G or not",
+    "Internal Memory in Gigabytes",
+    "Mobile Depth in cm",
+    "Weight of the mobile phone",
+    "Number of cores of the processor",
+    "Primary Camera megapixels",
+    "Pixel Resolution Height",
+    "Pixel Resolution Width",
+    "Random Access Memory in Megabytes",
+    "Screen Height of mobile in cm",
+    "Screen Width of mobile in cm",
+    "Longest time that a single battery charge will last when you are",
+    "Has 3G or not",
+    "Has a touch screen or not",
+    "Has Wi-Fi or not",
+    "Response variable, with value of 0 (low cost), 1 (medium cost), 2 (high cost), and 3 (very high cost)"
+  )
+)
+
+
+df %>%
+kbl(booktabs = TRUE) %>%
+kable_paper(full_width = FALSE) %>%
+column_spec(2, width = "40em") %>%
+kable_styling(latex_options = "HOLD_position")
+```
+
+```{r}
+mobile <-read.csv("mobile.csv",header=T, sep=";",encoding = "latin1") 
+```
+
+A quick exploration can be done wirh the `swirl` package:
+
+```{r PIMAdescription}
+library(skimr)
+skim(mobile)
+str(mobile)
+
+table(mobile$price_range)
+```
+
+There is a total of 2000 observations collected from mobile phones. It is a dataset with no missing values.
+We observe varying values across the minimum and maximum range for some variables. Therefore, it will be necessary to perform a transformation to normalize the numerical data.
+Among the 20 explanatory variables, 6 are binary, providing information on features such as Bluetooth connectivity, dual SIM support, 4G compatibility, 3G connectivity, touch screen functionality, and Wi-Fi availability.
+
+```{r}
+
+numerical_column_names <- c('battery_power', 'clock_speed', 'fc', 'int_memory', 'm_dep', 'mobile_wt', 'n_cores', 'pc', 'px_height', 'px_width', 'ram', 'sc_h', 'sc_w', 'talk_time')
+
+# Define categorical column names
+categorical_column_names <- c('blue', 'dual_sim', 'four_g', 'three_g', 'touch_screen', 'wifi')
+
+# Subset the dataframe Df to select only the numerical columns
+numerical_columns <- mobile[, numerical_column_names, drop = FALSE]
+
+# Subset the dataframe Df to select only the categorical columns
+categorical_columns <- mobile[, categorical_column_names, drop = FALSE]
+
+# Convert the dataframes to lists
+numerical_columns <- lapply(numerical_columns, as.list)
+categorical_columns <- lapply(categorical_columns, as.list)
+
+```
+
+```{r}
+# Define the categorical and continuous features
+cat_features <- colnames(mobile)[sapply(mobile, function(x) length(unique(x))) < 25]
+cont_features <- colnames(mobile)[sapply(mobile, function(x) length(unique(x))) >= 25]
+
+# Get the number of categorical and continuous features
+num_cat_features <- length(cat_features)
+num_cont_features <- length(cont_features)
+
+# Print the total number of features except for the target
+print(paste("Total number of features except for the target:", length(colnames(mobile)) - 1))
+
+# Print the number of categorical and continuous features
+print(paste("Number of categorical (<25 Unique Values) features:", num_cat_features))
+print(paste("Number of continuous features:", num_cont_features))
+
+# Create a dataframe for the pie chart
+pie_df <- data.frame(
+  Features = c("Categorical (<25 Unique Values)", "Continuous"),
+  Count = c(num_cat_features, num_cont_features)
+)
+
+# Create the pie chart using ggplot2
+pie_chart <- ggplot(pie_df, aes(x = "", y = Count, fill = Features)) +
+  geom_bar(stat = "identity", width = 1, color = "white") +
+  coord_polar("y", start = 0) +
+  theme_void() +
+  theme(legend.position = "right") +
+  scale_fill_manual(values = c("#bbddcb", "#cdddbb")) +  # Set colors
+  labs(title = "Distribution of Categorical and Continuous Features") +
+  theme(plot.title = element_text(size = 16))
+
+# Show the pie chart
+print(pie_chart)
+
+```
+
+```{r}
+heatmap(as.matrix(mobile))
+pca <- prcomp(mobile[,-21], scale = TRUE)
+summary(pca)
+
+plot(pca,type = "l")
+corrgram::corrgram(mobile)
+```
+
+With PCA, the heatmap, and the correlogram, it is clearly demonstrated that the explanatory variables contributing the most information for classifying mobile phone prices are, firstly, the RAM variable, followed by the phone screen dimensions (px_height, px_width), and battery power. These variables are again found to be significant using the compareGroups analysis.
+
+```{r}
+mobile[categorical_column_names] <- lapply(mobile[categorical_column_names], as.factor)
+descrTable(price_range ~ . ,mobile)
+```
+
+When examining the distributions of all variables across the response groups, we observe fairly similar distributions across price groups, except for the variable 'ram'.
+
+```{r}
+res<-compareGroups(price_range ~ . , method = c(triglyc=2), data=mobile)
+plot(res, bivar=TRUE, type="png")
+```
+\pagebreak
+
+# Train test set
+
+Split the data into two sets: training and testing data. We chose 67% of the data for training and 33% for testing. Additionally, we selected a seed value of 123 to ensure reproducibility of the same sample sequence for training and testing.
+
+Firstly, we will scale the numerical variables and conduct a quick exploration of the normalized data. Additionally, we will transform the dependent variable using one-hot encoding, a process that converts integer classes into binary values. Both the independent and dependent variables will be formatted as arrays to be compatible with TensorFlow.
+
+```{r PIMATestTrain1}
+mobile$n_cores <- as.numeric(mobile$n_cores)
+mobile[numerical_column_names] <-scale(mobile[numerical_column_names])
+skim(mobile)
+
+X <- mobile %>% 
+  select(1:20) %>%  
+  as.matrix() 
+X <- apply(X, 2, as.numeric)
+
+
+y <- mobile %>% 
+  select(21) %>%    
+  as.matrix()  
+
+y <- to_categorical(y)
+
+set.seed(123)
+
+test_size <- round(nrow(X) * (1/3))  
+
+
+indices <- sample(1:nrow(X), test_size)
+
+
+X_train <- X[-indices, ]
+X_test <- X[indices, ]
+y_train <- y[-indices, ]
+y_test <- y[indices, ]
+dim(X_train)
+dim(X_test)
+str(X_train)
+dim(y_train)
+str(y_train)
+```
+
+# Buiding and training a dense neural network
+
+Using only the numerical variables, we trained a dense neural network (DNN) to predict the price range.
+
+The DNN is defined with a single hidden layer consisting of n nodes and d dropout rate.
+
+In our dataset, the input consists of 20 values and the output consists of 4 values. Therefore, the input and output layers have dimensions of 20 and 4, respectively.
+
+For the initial model, we set n = 5 and d = 0.2.
+
+```{r, warning=FALSE}
+model <- keras_model_sequential()
+
+model %>%
+  layer_dense(units = 5, input_shape = 20, activation = "relu") %>%
+  layer_dropout(rate = 0.2) %>%  
+  layer_dense(units = 4, activation = "softmax")
+```
+
+We will use tfruns() to identify the optimal hyperparameter values for the number of nodes (n = 5, 8, 10) and dropout rate (d = 0.2, 0.4).
+
+Below is the declaration of the flags controlling the dropout rate and the number of nodes in the dense layer within a model:
+```{r}
+# flags for parameter tuning.
+FLAGS <- flags(
+  flag_integer('nodes_1', 5, 'First units in dense layer'),
+  flag_numeric('dropout_1', 0.2, 'First dropout')
+)
+
+```
+
+These flags are then used in the definition of the model.
+```{r, warning=FALSE}
+model <- keras_model_sequential()
+
+model %>%
+  layer_dense(units = FLAGS$nodes_1, input_shape = 14, activation = "relu") %>%
+  layer_dropout(rate = FLAGS$dropout_1) %>%  
+  layer_dense(units = 4, activation = "softmax")
+summary(model)
+
+model %>% compile(
+  optimizer = "adam",
+  loss = "categorical_crossentropy",
+  metrics = c("accuracy")
+)
+
+# select numerical variables
+
+num_x_train <- X_train[,numerical_column_names]
+head(num_x_train)
+class(num_x_train)
+str(num_x_train)
+
+```
+
+```{r, results='hide'}
+history <- model %>% 
+  fit(num_x_train, y_train,
+      epochs = 100,
+     batch_size = 32,
+  validation_split = 0.3
+  )
+```
+
+```{r}
+plot(history)
+
+num_x_test <- X_test[,numerical_column_names]
+# str(num_x_test)
+score <- model %>% evaluate(
+  num_x_test, y_test
+)
+
+cat("Test accuracy:", score["accuracy"], "\n")
+```
+
+It appears that there is no overfitting, and the accuracy is high at 0.926.
+\newpage
+
+# Comparing models
+
+Now that we have the model prepared, we need to specify the various hyperparameters we want to test. We will explore three different values for the number of nodes units (n = 5, 8, 10) and two different values for the dropout rate (d = 0.2, 0.4), resulting in a total of 6 different runs.
+
+Using tfruns(), we will determine the optimal values of hyperparameters n = 5, 8, 10, and d = 0.2, 0.4.
+```{r, include=FALSE}
+hyperparams <- list(
+  nodes_1 = c(5, 8, 10),
+  dropout_1 = c(0.2, 0.4)
+)
+
+runs <- tuning_run(
+  file = "model.R",
+  runs_dir = "_tuning",
+  flags = hyperparams
+)
+runs_results <- as_tibble(ls_runs())
+```
+
+```{r}
+best_runs <- runs_results %>%
+  select(metric_val_accuracy, flag_nodes_1, flag_dropout_1) %>%
+  arrange(desc(metric_val_accuracy))
+
+best_runs
+```
+
+We observe that the best model is the one that uses 8 nodes and a dropout parameter of 0.2, although it ties with the 10-node model with a dropout parameter of 0.4. 
+
+\newpage
+
+# Implement an autoencoder (AE)
+
+Exclusively focusing on binary variables, we will proceed to implement an autoencoder. An autoencoder is a type of artificial neural network used for unsupervised learning, where the network aims to reconstruct its input at the output layer. In this case, our autoencoder will be designed to encode and decode binary features, capturing important patterns and representations within the data.
+
+```{r}
+cat_x_train <- X_train[,categorical_column_names]
+str(cat_x_train)
+head(cat_x_train)
+dim(cat_x_train)
+```
+
+```{r}
+#### Encoder
+model_enc <- keras_model_sequential()
+model_enc %>%
+layer_dense(units = 8, activation = "relu", input_shape = ncol(cat_x_train))
+summary(model_enc)
+
+#### Decoder
+model_dec <- keras_model_sequential()
+model_dec %>%
+layer_dense(units = 8, activation = "relu", input_shape = 8) %>%
+layer_dense(units = ncol(cat_x_train), activation = "relu")
+summary(model_dec)
+
+
+#### Autoencoder
+model<-keras_model_sequential()
+model %>%model_enc%>%model_dec
+summary(model)
+```
+```{r, results='hide'}
+# Compile the model
+model %>% compile(
+  optimizer = 'adam',
+  loss = 'mean_squared_error',
+  metrics = c("acc")
+)
+
+history <- model %>% fit(
+x= cat_x_train, y = cat_x_train, # Autoencoder
+epochs = 15, batch_size = 128,
+validation_split = 0.2
+)
+plot(history)
+```
+
+
+To extract the latent descriptors (encoded representations) of the train and test sets corresponding to the binary variables, we will use the encoder part of the autoencoder model. 
+
+```{r, include=FALSE}
+cat_x_test <- X_test[,categorical_column_names]
+######## Prediction
+train_encoded <- predict(model_enc, cat_x_train)
+test_encoded <- predict(model_enc, cat_x_test)
+
+dim(train_encoded)
+dim(test_encoded)
+```
+
+\newpage
+
+# Hybrid price prediction model
+
+Now we can move forward with constructing and training a DNN (Deep Neural Network) to predict the price_range. This DNN will incorporate both the numerical variables and the latent descriptors obtained from the binary variables. 
+
+```{r, results='hide'}
+
+# Define dimensions
+num_features <- 6  # Number of numerical features
+encoding_dim <- 8  # Dimension of encoded representation
+
+# Define DNN model
+model_dnn <- keras_model_sequential()
+model_dnn %>%
+  layer_dense(units = 10, input_shape = 22, activation = "relu") %>%
+  layer_dropout(rate = 0.4) %>%  
+  layer_dense(units = 4, activation = "softmax")
+summary(model_dnn)
+
+# Compilmodel_dnn()# Compile the DNN model
+model_dnn %>% compile(
+  optimizer = "adam",
+  loss = "categorical_crossentropy",
+  metrics = c("accuracy")
+)
+
+# Concatenate numerical features with encoded representations
+combined_x_train <- cbind(num_x_train, train_encoded)
+combined_x_test <- cbind(num_x_test, test_encoded)
+
+dim(combined_x_train)
+dim(combined_x_test)
+# Train the DNN model
+history <- model_dnn %>% fit(
+  x = combined_x_train, 
+  y = y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_split = 0.3
+)
+
+```
+```{r}
+# Plot training history
+plot(history)
+```
+
+## Results and performance metrics
+```{r}
+# Scores on training set
+train_scores <- model_dnn %>% evaluate(combined_x_train, y_train)
+cat("Training set score:", train_scores["accuracy"], "\n")
+
+# Scores on test set
+test_scores <- model_dnn %>% evaluate(combined_x_test, y_test)
+cat("Test set score:", test_scores["accuracy"], "\n")
+
+```
+
+It seems that the model is slightly overfitting, but still achieves an accuracy of 0.914 with the test set, which is very good.
+
+```{r}
+predtest <- model_dnn %>% predict(combined_x_test)
+predtest <- max.col(predtest)
+y_test <- max.col(y_test)
+confusionMatrix(factor(predtest), factor(y_test))
+```
+Finally, we observe that the model makes the most mistakes when classifying class 2, as it tends to confuse it with classes 1 and 3.
